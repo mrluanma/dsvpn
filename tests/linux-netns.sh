@@ -4,12 +4,17 @@
 set -euo pipefail
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-binary="$repo_root/dsvpn"
+server_binary="${DSVPN_SERVER_BIN:-$repo_root/dsvpn}"
+client_binary="${DSVPN_CLIENT_BIN:-$repo_root/dsvpn}"
 
-if [[ ! -x "$binary" ]]; then
-    echo "Build dsvpn first (make)" >&2
-    exit 1
-fi
+for binary in "$server_binary" "$client_binary"; do
+    if [[ ! -x "$binary" ]]; then
+        echo "Build dsvpn first (make): $binary is missing or not executable" >&2
+        exit 1
+    fi
+done
+echo "Server: $server_binary"
+echo "Client: $client_binary"
 for tool in ip ping; do
     if ! command -v "$tool" >/dev/null 2>&1; then
         echo "Missing required tool: $tool" >&2
@@ -93,7 +98,7 @@ wait_for_log() {
 
 start_client() {
     local log=$1
-    netns "$client_ns" stdbuf -oL -eL "$binary" client "$key" 10.99.0.1 443 auto auto auto auto \
+    netns "$client_ns" stdbuf -oL -eL "$client_binary" client "$key" 10.99.0.1 443 auto auto auto auto \
         >"$log" 2>&1 &
     client_pid=$!
     if ! wait_for_log "$log" '^Connected$' 60; then
@@ -139,7 +144,7 @@ netns "$client_ns" tcpdump -ni any -l -vv -s 0 'ip proto 132' \
     >"$client_capture" 2>&1 &
 client_capture_pid=$!
 
-netns "$server_ns" stdbuf -oL -eL "$binary" server "$key" 10.99.0.1 443 auto auto auto auto \
+netns "$server_ns" stdbuf -oL -eL "$server_binary" server "$key" 10.99.0.1 443 auto auto auto auto \
     >"$server_log" 2>&1 &
 server_pid=$!
 if ! wait_for_log "$server_log" 'Listening to' 30; then

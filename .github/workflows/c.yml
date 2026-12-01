@@ -46,8 +46,12 @@ jobs:
           ldd dsvpn | grep -q usrsctp
 
   integration:
-    name: Integration (Linux network namespaces)
+    name: Integration (${{ matrix.backend }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [kernel, usrsctp]
     steps:
       - name: Checkout repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -57,22 +61,70 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libsctp-dev iproute2 iputils-ping iptables tcpdump
+          sudo apt-get install -y iproute2 iputils-ping iptables tcpdump
 
-      - name: Load kernel SCTP module
-        run: sudo modprobe sctp
+      - name: Install kernel SCTP dependencies
+        if: matrix.backend == 'kernel'
+        run: |
+          sudo apt-get install -y libsctp-dev
+          sudo modprobe sctp
+
+      - name: Install libusrsctp
+        if: matrix.backend == 'usrsctp'
+        run: sudo apt-get install -y libusrsctp-dev
 
       - name: make
-        run: make
+        run: make SCTP_BACKEND=${{ matrix.backend }}
 
-      - name: Run network namespace integration test (kernel SCTP)
-        run: sudo bash tests/linux-netns.sh
-
-      - name: Build with libusrsctp
+      - name: Check the linked backend
         run: |
-          sudo apt-get install -y libusrsctp-dev
-          make SCTP_BACKEND=usrsctp
-          ldd dsvpn | grep -q usrsctp
+          if [ "${{ matrix.backend }}" = "usrsctp" ]; then
+            ldd dsvpn | grep -q usrsctp
+          else
+            ! ldd dsvpn | grep -q usrsctp
+          fi
 
-      - name: Run network namespace integration test (libusrsctp)
+      - name: Run network namespace integration test
         run: sudo bash tests/linux-netns.sh
+
+  interop:
+    name: Interop (server=${{ matrix.server }}, client=${{ matrix.client }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - server: kernel
+            client: usrsctp
+          - server: usrsctp
+            client: kernel
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsctp-dev libusrsctp-dev iproute2 iputils-ping iptables tcpdump
+          sudo modprobe sctp
+
+      - name: Build both backends
+        run: |
+          make SCTP_BACKEND=kernel
+          mv dsvpn dsvpn-kernel
+          make SCTP_BACKEND=usrsctp
+          mv dsvpn dsvpn-usrsctp
+
+      - name: Check the linked backends
+        run: |
+          ! ldd dsvpn-kernel | grep -q usrsctp
+          ldd dsvpn-usrsctp | grep -q usrsctp
+
+      - name: Run network namespace interop test
+        run: |
+          sudo env \
+            DSVPN_SERVER_BIN="$PWD/dsvpn-${{ matrix.server }}" \
+            DSVPN_CLIENT_BIN="$PWD/dsvpn-${{ matrix.client }}" \
+            bash tests/linux-netns.sh
