@@ -12,6 +12,7 @@ pub fn build(b: *std.Build) !void {
     });
     root_module.addIncludePath(b.path("include"));
     root_module.addCMacro("_GNU_SOURCE", "1");
+    root_module.linkSystemLibrary("usrsctp", .{});
     const source_files = &.{ "src/charm.c", "src/os.c", "src/vpn.c" };
     root_module.addCSourceFiles(.{ .files = source_files });
 

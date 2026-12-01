@@ -24,8 +24,6 @@ const char *get_default_gw_ip(void);
 
 const char *get_default_ext_if_name(void);
 
-int tcp_opts(int fd);
-
 int tun_create(char if_name[IFNAMSIZ], const char *wanted_name);
 
 int tun_set_mtu(const char *if_name, int mtu);

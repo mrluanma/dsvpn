@@ -339,36 +339,6 @@ const char *get_default_ext_if_name(void)
 #endif
 }
 
-int tcp_opts(int fd)
-{
-    int on = 1;
-
-    (void) setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, (char *) &on, sizeof on);
-#ifdef TCP_NODELAY
-    (void) setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (char *) &on, sizeof on);
-#endif
-#ifdef TCP_QUICKACK
-    (void) setsockopt(fd, IPPROTO_TCP, TCP_QUICKACK, (char *) &on, sizeof on);
-#endif
-#ifdef TCP_CONGESTION
-    (void) setsockopt(fd, IPPROTO_TCP, TCP_CONGESTION, OUTER_CONGESTION_CONTROL_ALG,
-                      sizeof OUTER_CONGESTION_CONTROL_ALG - 1);
-#endif
-#if BUFFERBLOAT_CONTROL && defined(TCP_NOTSENT_LOWAT)
-    (void) setsockopt(fd, IPPROTO_TCP, TCP_NOTSENT_LOWAT,
-                      (char *) (unsigned int[]) { NOTSENT_LOWAT }, sizeof(unsigned int));
-#endif
-#ifdef TCP_USER_TIMEOUT
-    (void) setsockopt(fd, IPPROTO_TCP, TCP_USER_TIMEOUT, (char *) (unsigned int[]) { TIMEOUT },
-                      sizeof(unsigned int));
-#endif
-#ifdef SO_MARK
-    (void) setsockopt(fd, SOL_SOCKET, SO_MARK, (char *) (unsigned int[]) { 42069U },
-                      sizeof(unsigned int));
-#endif
-    return 0;
-}
-
 int shell_cmd(const char *substs[][2], const char *args_str, int silent)
 {
     char  *args[64];
@@ -503,8 +473,7 @@ Cmds firewall_rules_cmds(int is_server)
    };
 #elif defined(__linux__)
         static const char *set_cmds
-            [] = { "sysctl net.ipv4.tcp_congestion_control=bbr",
-                   "ip link set dev $IF_NAME up",
+            [] = { "ip link set dev $IF_NAME up",
                    "iptables -t raw -I PREROUTING ! -i $IF_NAME -d $LOCAL_TUN_IP -m addrtype ! "
                    "--src-type LOCAL -j DROP",
                    "ip addr add $LOCAL_TUN_IP peer $REMOTE_TUN_IP dev $IF_NAME",

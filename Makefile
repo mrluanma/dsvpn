@@ -2,10 +2,16 @@ CFLAGS_FILE?=.cflags
 COMPILE_TEST_FILE?=.test.c
 PREFIX?=/usr/local
 
+USRSCTP_CFLAGS?=$(shell pkg-config --cflags libusrsctp 2>/dev/null)
+USRSCTP_LIBS?=$(shell pkg-config --libs libusrsctp 2>/dev/null)
+ifeq ($(strip $(USRSCTP_LIBS)),)
+USRSCTP_LIBS=-lusrsctp
+endif
+
 all: dsvpn
 
 dsvpn: $(CFLAGS_FILE) Makefile src/vpn.c src/charm.c src/os.c include/charm.h include/vpn.h include/os.h
-	$(CC) $$(cat "$(CFLAGS_FILE)") $(OPTFLAGS) -Iinclude -o $@ src/vpn.c src/charm.c src/os.c
+	$(CC) $$(cat "$(CFLAGS_FILE)") $(OPTFLAGS) $(USRSCTP_CFLAGS) -Iinclude -pthread -o $@ src/vpn.c src/charm.c src/os.c $(USRSCTP_LIBS)
 	strip $@
 
 install: dsvpn

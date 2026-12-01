@@ -11,18 +11,38 @@ DSVPN is a Dead Simple VPN, designed to address the most common use case for usi
 
 Features:
 
-* Runs on TCP. Works pretty much everywhere, including on public WiFi where only TCP/443 is open or reliable.
+* Runs on SCTP, using [libusrsctp](https://github.com/sctplab/usrsctp). SCTP is message-oriented, supports multiple streams, and avoids TCP-over-TCP meltdown. The network must allow SCTP (IP protocol 132).
 * Uses only modern cryptography, with formally verified implementations.
-* Small and constant memory footprint. Doesn't perform any heap memory allocations.
-* Small (~25 KB), with an equally small and readable code base. No external dependencies.
+* Small and constant memory footprint in the VPN itself.
+* Small and readable code base. The only external dependency is libusrsctp.
 * Works out of the box. No lousy documentation to read. No configuration file. No post-configuration. Run a single-line command on the server, a similar one on the client and you're done. No firewall and routing rules to manually mess with.
-* Works on Linux (kernel >= 3.17), macOS and OpenBSD, as well as DragonFly BSD, FreeBSD and NetBSD in client and point-to-point modes. Adding support for other operating systems is trivial.
+* Works on Linux, macOS and OpenBSD, as well as DragonFly BSD, FreeBSD and NetBSD in client and point-to-point modes. Adding support for other operating systems is trivial.
 * Doesn't leak between reconnects if the network doesn't change. Blocks IPv6 on the client to prevent IPv6 leaks.
 
 ## Installation
 
+Install libusrsctp first. On macOS:
+
+```sh
+brew install libusrsctp
+```
+
+On Debian/Ubuntu:
+
+```sh
+sudo apt install libusrsctp-dev
+```
+
+Then build DSVPN:
+
 ```sh
 make
+```
+
+If libusrsctp is installed in a non-standard location, pass its flags explicitly:
+
+```sh
+make USRSCTP_CFLAGS=-I/path/include USRSCTP_LIBS="-L/path/lib -lusrsctp"
 ```
 
 On Raspberry Pi 3 and 4, use the following command instead to enable NEON optimizations:
@@ -37,7 +57,7 @@ Alternatively, if you have [zig](https://ziglang.org) installed, it can be used 
 zig build -Drelease
 ```
 
-On macOS, DSVPN can be installed using Homebrew: `brew install dsvpn`.
+Note: the Homebrew `dsvpn` formula refers to the original TCP-based version and does not apply to this SCTP build.
 
 ## Secret key
 
@@ -111,7 +131,7 @@ dsvpn   "client"
 * `server`|`client`: use `server` on the server, and `client` on clients.
 * `<key file>`: path to the file with the secret key (e.g. `vpn.key`).
 * `<vpn server ip or name>`: on the client, it should be the IP address or the hostname of the server. On the server, it doesn't matter, so you can just use `auto`.
-* `<vpn server port>`: the TCP port to listen to/connect to for the VPN. Use 443 or anything else. `auto` will use `443`.
+* `<vpn server port>`: the SCTP port to listen to/connect to for the VPN. Use 443 or anything else. `auto` will use `443`.
 * `<tun interface>`: this is the name of the VPN interface. On Linux, you can set it to anything. Or macOS, it has to follow a more boring pattern. If you feel lazy, just use `auto` here.
 * `<local tun ip>`: local IP address of the tunnel. Use any private IP address that you don't use here.
 * `<remote tun ip>`: remote IP address of the tunnel. See above. The local and remote tunnel IPs must the same on the client and on the server, just reversed. For some reason, I tend to pick `192.168.192.254` for the server, and `192.168.192.1` for the client. These values will be used if you put `auto` for the local and remote tunnel IPs.
@@ -131,9 +151,9 @@ If all the remaining parameters of a command would be `auto`, they don't have to
 
 ## Why
 
-I needed a VPN that works in an environment where only TCP/80 and TCP/443 are open.
+I wanted a simple VPN that did not suffer from TCP-over-TCP meltdown, and that could use a standards-based transport with multi-stream support.
 
-WireGuard doesn't work over TCP.
+WireGuard doesn't work over SCTP.
 
 [GloryTun](https://github.com/angt/glorytun) is excellent, but requires post-configuration and the maintained branch uses UDP.
 
@@ -143,7 +163,7 @@ Sshuttle is very nice and I've been using it a lot in the past, but it's not a V
 
 Everything else I looked at was either too difficult to use, slow, bloated, didn't work on macOS, didn't work on small devices, was complicated to cross-compile due to dependencies, wasn't maintained, or didn't feel secure.
 
-TCP-over-TCP is not as bad as some documents describe. It works surprisingly well in practice, especially with modern congestion control algorithms (BBR). For traditional algorithms that rely on packet loss, DSVPN couples the inner and outer congestion controllers by lowering `TCP_NOTSENT_LOWAT` and by no longer reading from the tunnel interface while the outer connection is congested. Packets then queue up and get dropped at the interface instead of piling up in the outer socket.
+SCTP provides reliable, message-oriented transport without the head-of-line blocking that TCP imposes across independent streams. DSVPN sends each encrypted packet as an SCTP message, and stops reading from the tunnel interface while the outer SCTP socket is congested so packets queue up at the interface instead of piling up in the outer socket.
 
 ## Cryptography
 

@@ -9,7 +9,6 @@
 
 #include <net/if.h>
 #include <netinet/in.h>
-#include <netinet/tcp.h>
 
 #include <ctype.h>
 #include <errno.h>
@@ -47,10 +46,7 @@
 #define MAX_PACKET_LEN 65536
 #define TS_TOLERANCE 7200
 #define TIMEOUT (60 * 1000)
-#define ACCEPT_TIMEOUT (10 * 1000)
-#define OUTER_CONGESTION_CONTROL_ALG "bbr"
-#define BUFFERBLOAT_CONTROL 1
-#define NOTSENT_LOWAT (128 * 1024)
+#define KX_TIMEOUT (10 * 1000)
 #define DEFAULT_CLIENT_IP "192.168.192.1"
 #define DEFAULT_SERVER_IP "192.168.192.254"
 #define DEFAULT_PORT "443"

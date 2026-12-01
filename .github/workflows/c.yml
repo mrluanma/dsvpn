@@ -23,5 +23,13 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install libusrsctp (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libusrsctp-dev
+
+      - name: Install libusrsctp (macOS)
+        if: runner.os == 'macOS'
+        run: brew install libusrsctp
+
       - name: make
         run: make
