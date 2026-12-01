@@ -139,7 +139,7 @@ netns "$client_ns" tcpdump -ni any -l -vv -s 0 'ip proto 132' \
     >"$client_capture" 2>&1 &
 client_capture_pid=$!
 
-netns "$server_ns" stdbuf -oL -eL "$binary" server "$key" auto 443 auto auto auto auto \
+netns "$server_ns" stdbuf -oL -eL "$binary" server "$key" 10.99.0.1 443 auto auto auto auto \
     >"$server_log" 2>&1 &
 server_pid=$!
 if ! wait_for_log "$server_log" 'Listening to' 30; then

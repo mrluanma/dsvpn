@@ -2,38 +2,57 @@
 #include "charm.h"
 #include "os.h"
 
+#if defined(USE_KERNEL_SCTP) && !defined(__linux__)
+#error "The kernel SCTP backend (USE_KERNEL_SCTP) is only available on Linux"
+#endif
+
 #include <pthread.h>
+#if defined(USE_KERNEL_SCTP)
+#include <netinet/sctp.h>
+#else
 #include <usrsctp.h>
+#endif
 
 #define FRAME_HEADER_LEN (2 + TAG_LEN)
 
-static const int POLLFD_TUN = 0, POLLFD_WAKE = 1, POLLFD_COUNT = 2;
+#define POLLFD_TUN 0
+#define POLLFD_WAKE 1
+#define POLLFD_SOCK 2
+#define POLLFD_COUNT 3
 
 typedef struct Context_ {
-    const char     *wanted_if_name;
-    const char     *local_tun_ip;
-    const char     *remote_tun_ip;
-    const char     *local_tun_ip6;
-    const char     *remote_tun_ip6;
-    const char     *server_ip_or_name;
-    const char     *server_port;
-    const char     *ext_if_name;
-    const char     *wanted_ext_gw_ip;
-    char            client_ip[NI_MAXHOST];
-    char            ext_gw_ip[64];
-    char            server_ip[64];
-    char            if_name[IFNAMSIZ];
-    int             is_server;
-    int             tun_fd;
-    int             firewall_rules_set;
-    int             wake_fd[2];
-    struct socket  *sock;
+    const char *wanted_if_name;
+    const char *local_tun_ip;
+    const char *remote_tun_ip;
+    const char *local_tun_ip6;
+    const char *remote_tun_ip6;
+    const char *server_ip_or_name;
+    const char *server_port;
+    const char *ext_if_name;
+    const char *wanted_ext_gw_ip;
+    char        client_ip[NI_MAXHOST];
+    char        ext_gw_ip[64];
+    char        server_ip[64];
+    char        if_name[IFNAMSIZ];
+    int         is_server;
+    int         tun_fd;
+    int         firewall_rules_set;
+    int         wake_fd[2];
+#if defined(USE_KERNEL_SCTP)
+    int                     sock_fd;
+    unsigned char           kernel_buf[FRAME_HEADER_LEN + MAX_PACKET_LEN + 4096];
+    struct sockaddr_storage kernel_from;
+    char                    kernel_control[CMSG_SPACE(sizeof(struct sctp_sndrcvinfo)) +
+                                           CMSG_SPACE(sizeof(struct sctp_rcvinfo))];
+#else
+    struct socket *sock;
+#endif
     unsigned char   tx_buf[FRAME_HEADER_LEN + MAX_PACKET_LEN];
     unsigned char   rx_buf[FRAME_HEADER_LEN + MAX_PACKET_LEN];
     size_t          tx_off;
     size_t          tx_len;
     size_t          rx_pos;
-    struct pollfd   fds[2];
+    struct pollfd   fds[POLLFD_COUNT];
     pthread_mutex_t lock;
     pthread_cond_t  cond;
     int             kx_done;
@@ -47,7 +66,9 @@ typedef struct Context_ {
     uint32_t        uc_st[2][12];
 } Context;
 
+#if !defined(USE_KERNEL_SCTP)
 static Context *active_context;
+#endif
 
 volatile sig_atomic_t exit_signal_received;
 
@@ -77,30 +98,65 @@ static void drain_wake(Context *context)
         ;
 }
 
-static socklen_t sockstore_len(const union sctp_sockstore *addr)
+static socklen_t sockaddr_len(const struct sockaddr *sa)
 {
-    switch (addr->sa.sa_family) {
+    switch (sa->sa_family) {
     case AF_INET:
-        return (socklen_t) sizeof addr->sin;
+        return (socklen_t) sizeof(struct sockaddr_in);
     case AF_INET6:
-        return (socklen_t) sizeof addr->sin6;
+        return (socklen_t) sizeof(struct sockaddr_in6);
     default:
-        return (socklen_t) sizeof addr->sa;
+        return (socklen_t) sizeof *sa;
     }
 }
 
-static int sockstore_to_ip(char ip[NI_MAXHOST], const union sctp_sockstore *addr)
+static int sockaddr_to_ip(char ip[NI_MAXHOST], const struct sockaddr *sa)
 {
-    return getnameinfo((const struct sockaddr *) (const void *) &addr->sa, sockstore_len(addr), ip,
-                       NI_MAXHOST, NULL, 0, NI_NUMERICHOST | NI_NUMERICSERV);
+    return getnameinfo(sa, sockaddr_len(sa), ip, NI_MAXHOST, NULL, 0,
+                       NI_NUMERICHOST | NI_NUMERICSERV);
+}
+
+static int sock_valid(const Context *context)
+{
+#if defined(USE_KERNEL_SCTP)
+    return context->sock_fd != -1;
+#else
+    return context->sock != NULL;
+#endif
 }
 
 static ssize_t sctp_send_msg(Context *context, const void *buf, size_t len, sctp_assoc_t assoc_id)
 {
-    if (context->sock == NULL) {
+    if (!sock_valid(context)) {
         errno = ENOTCONN;
         return (ssize_t) -1;
     }
+#if defined(USE_KERNEL_SCTP)
+    {
+        struct iovec           iov = { (void *) buf, len };
+        struct msghdr          msg;
+        struct sctp_sndrcvinfo sinfo;
+        char                   control[CMSG_SPACE(sizeof sinfo)];
+
+        memset(&msg, 0, sizeof msg);
+        msg.msg_iov    = &iov;
+        msg.msg_iovlen = 1;
+        if (context->is_server) {
+            struct cmsghdr *cmsg;
+
+            memset(&sinfo, 0, sizeof sinfo);
+            sinfo.sinfo_assoc_id = assoc_id;
+            msg.msg_control      = control;
+            msg.msg_controllen   = sizeof control;
+            cmsg                 = CMSG_FIRSTHDR(&msg);
+            cmsg->cmsg_level     = SOL_SCTP;
+            cmsg->cmsg_type      = SCTP_SNDRCV;
+            cmsg->cmsg_len       = CMSG_LEN(sizeof sinfo);
+            memcpy(CMSG_DATA(cmsg), &sinfo, sizeof sinfo);
+        }
+        return sendmsg(context->sock_fd, &msg, MSG_NOSIGNAL);
+    }
+#else
     if (context->is_server) {
         struct sctp_sndinfo sndinfo;
 
@@ -110,14 +166,15 @@ static ssize_t sctp_send_msg(Context *context, const void *buf, size_t len, sctp
                              SCTP_SENDV_SNDINFO, 0);
     }
     return usrsctp_sendv(context->sock, buf, len, NULL, 0, NULL, 0, SCTP_SENDV_NOINFO, 0);
+#endif
 }
 
 static ssize_t sctp_send_all(Context *context, const void *buf, size_t len, sctp_assoc_t assoc_id,
                              int timeout)
 {
     /*
-     * SCTP is message-oriented: usrsctp_sendv() queues the whole message or
-     * fails with EWOULDBLOCK, so a message is never split across calls.
+     * SCTP is message-oriented: a send queues the whole message or fails with
+     * EWOULDBLOCK, so a message is never split across calls.
      */
     for (;;) {
         ssize_t writenb = sctp_send_msg(context, buf, len, assoc_id);
@@ -145,7 +202,7 @@ static int try_tx_drain_locked(Context *context)
     ssize_t writenb;
     size_t  remaining;
 
-    if (context->tx_len == 0 || context->sock == NULL || !context->authenticated) {
+    if (context->tx_len == 0 || !sock_valid(context) || !context->authenticated) {
         return 0;
     }
     remaining = context->tx_len - context->tx_off;
@@ -193,7 +250,7 @@ static void session_error(Context *context, int closed, const char *message)
 }
 
 static int server_key_exchange(Context *context, const unsigned char *pkt1,
-                               const union sctp_sockstore *addr, sctp_assoc_t assoc_id)
+                               const struct sockaddr *from, sctp_assoc_t assoc_id)
 {
     uint32_t st[12];
     uint8_t  pkt2[32 + 32];
@@ -203,7 +260,7 @@ static int server_key_exchange(Context *context, const unsigned char *pkt1,
     char     client_ip[NI_MAXHOST];
     uint64_t ts, now;
 
-    if (sockstore_to_ip(client_ip, addr) != 0) {
+    if (sockaddr_to_ip(client_ip, from) != 0) {
         return -1;
     }
     if (context->authenticated && context->client_ip[0] != 0 &&
@@ -228,6 +285,7 @@ static int server_key_exchange(Context *context, const unsigned char *pkt1,
     uc_randombytes_buf(pkt2, 32);
     uc_hash(st, pkt2 + 32, pkt2, 32);
     if (sctp_send_all(context, pkt2, sizeof pkt2, assoc_id, 100) != (ssize_t) sizeof pkt2) {
+        perror("Unable to send the key exchange response");
         return -1;
     }
     uc_hash(st, k, NULL, 0);
@@ -361,6 +419,40 @@ static void handle_notification(Context *context, const void *data, size_t datal
     }
 }
 
+/* Called with context->lock held by either backend. */
+static void handle_incoming_data(Context *context, const unsigned char *data, size_t datalen,
+                                 sctp_assoc_t assoc_id, const struct sockaddr *from)
+{
+    if (context->is_server) {
+        if (!context->authenticated || assoc_id != context->client_assoc_id) {
+            if (datalen == 32 + 8 + 32) {
+                (void) server_key_exchange(context, data, from, assoc_id);
+            }
+        } else {
+            process_incoming_stream(context, data, datalen);
+        }
+    } else {
+        if (!context->authenticated) {
+            if (datalen == 32 + 32 && client_key_exchange_finish(context, data) == 0) {
+                context->authenticated = 1;
+                context->rx_pos        = 0;
+                context->kx_done       = 1;
+                context->kx_ok         = 1;
+                pthread_cond_broadcast(&context->cond);
+            } else {
+                context->kx_done      = 1;
+                context->kx_ok        = 0;
+                context->client_error = 1;
+                pthread_cond_broadcast(&context->cond);
+                wake_main(context);
+            }
+        } else {
+            process_incoming_stream(context, data, datalen);
+        }
+    }
+}
+
+#if !defined(USE_KERNEL_SCTP)
 /*
  * libusrsctp delivers data from its own thread. The server uses a one-to-many
  * (SOCK_SEQPACKET) socket, so this single callback handles every association;
@@ -401,40 +493,16 @@ static int sctp_receive_cb(struct socket *sock, union sctp_sockstore addr, void 
     }
     if (flags & MSG_NOTIFICATION) {
         handle_notification(context, data, datalen);
-    } else if (context->is_server) {
-        if (!context->authenticated || rcv.rcv_assoc_id != context->client_assoc_id) {
-            if (datalen == 32 + 8 + 32) {
-                (void) server_key_exchange(context, (const unsigned char *) data, &addr,
-                                           rcv.rcv_assoc_id);
-            }
-        } else {
-            process_incoming_stream(context, (const unsigned char *) data, datalen);
-        }
     } else {
-        if (!context->authenticated) {
-            if (datalen == 32 + 32 &&
-                client_key_exchange_finish(context, (const unsigned char *) data) == 0) {
-                context->authenticated = 1;
-                context->rx_pos        = 0;
-                context->kx_done       = 1;
-                context->kx_ok         = 1;
-                pthread_cond_broadcast(&context->cond);
-            } else {
-                context->kx_done      = 1;
-                context->kx_ok        = 0;
-                context->client_error = 1;
-                pthread_cond_broadcast(&context->cond);
-                wake_main(context);
-            }
-        } else {
-            process_incoming_stream(context, (const unsigned char *) data, datalen);
-        }
+        handle_incoming_data(context, (const unsigned char *) data, datalen, rcv.rcv_assoc_id,
+                             (const struct sockaddr *) (const void *) &addr.sa);
     }
     pthread_mutex_unlock(&context->lock);
     free(data);
 
     return 1;
 }
+#endif
 
 static int firewall_rules(Context *context, int set, int silent)
 {
@@ -467,8 +535,9 @@ static int firewall_rules(Context *context, int set, int silent)
             return -1;
         }
     }
-#ifdef __linux__
-    if (!context->is_server) {
+#if defined(__linux__) && !defined(USE_KERNEL_SCTP)
+    /* usrsctp uses unmarkable raw sockets, so bypass the fwmark rules for the server IP. */
+    {
         const char *extra_cmd = strchr(context->server_ip, ':') != NULL
                                     ? (set ? "ip -6 rule add to $EXT_IP table main pref 100"
                                            : "ip -6 rule delete to $EXT_IP table main pref 100")
@@ -484,6 +553,7 @@ static int firewall_rules(Context *context, int set, int silent)
     return 0;
 }
 
+#if !defined(USE_KERNEL_SCTP)
 static int sctp_enable_events(struct socket *sock)
 {
     struct sctp_event event;
@@ -598,6 +668,297 @@ static struct socket *sctp_listener(Context *context, const char *address, const
 
     return sock;
 }
+#endif /* !USE_KERNEL_SCTP */
+
+#if defined(USE_KERNEL_SCTP)
+#ifndef MSG_NOTIFICATION
+#define MSG_NOTIFICATION 8
+#endif
+
+static int transport_enable_events(int fd)
+{
+    struct sctp_event_subscribe events;
+
+    memset(&events, 0, sizeof events);
+    events.sctp_data_io_event     = 1;
+    events.sctp_association_event = 1;
+    return setsockopt(fd, IPPROTO_SCTP, SCTP_EVENTS, &events, (socklen_t) sizeof events);
+}
+
+static int transport_new_socket(int family, int type)
+{
+    int fd, on = 1;
+#ifdef SO_MARK
+    unsigned int mark = 42069U;
+#endif
+
+    if ((fd = socket(family, type, IPPROTO_SCTP)) == -1) {
+        return -1;
+    }
+    (void) setsockopt(fd, IPPROTO_SCTP, SCTP_NODELAY, &on, (socklen_t) sizeof on);
+#ifdef SO_MARK
+    (void) setsockopt(fd, SOL_SOCKET, SO_MARK, &mark, (socklen_t) sizeof mark);
+#endif
+    if (transport_enable_events(fd) != 0) {
+        int err = errno;
+
+        (void) close(fd);
+        errno = err;
+        return -1;
+    }
+    return fd;
+}
+
+static int transport_client(Context *context, const char *address, const char *port)
+{
+    struct addrinfo hints, *res;
+    int             eai, err, fd;
+
+    printf("Connecting to %s:%s...\n", address, port);
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family   = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    if ((eai = getaddrinfo(address, port, &hints, &res)) != 0 ||
+        (res->ai_family != AF_INET && res->ai_family != AF_INET6)) {
+        fprintf(stderr, "Unable to create the client socket: [%s]\n", gai_strerror(eai));
+        errno = EINVAL;
+        return -1;
+    }
+    if ((fd = transport_new_socket(res->ai_family, SOCK_STREAM)) == -1) {
+        err = errno;
+        freeaddrinfo(res);
+        errno = err;
+        return -1;
+    }
+    if (connect(fd, res->ai_addr, (socklen_t) res->ai_addrlen) != 0) {
+        err = errno;
+        (void) close(fd);
+        freeaddrinfo(res);
+        errno = err;
+        return -1;
+    }
+    freeaddrinfo(res);
+    context->sock_fd = fd;
+
+    return 0;
+}
+
+static int transport_listener(Context *context, const char *address, const char *port)
+{
+    struct addrinfo hints, *res;
+    int             eai, err, fd, on = 1;
+
+    memset(&hints, 0, sizeof hints);
+    hints.ai_flags    = AI_PASSIVE;
+    hints.ai_family   = AF_UNSPEC;
+    hints.ai_socktype = SOCK_SEQPACKET;
+    if ((eai = getaddrinfo(address, port, &hints, &res)) != 0 ||
+        (res->ai_family != AF_INET && res->ai_family != AF_INET6)) {
+        fprintf(stderr, "Unable to create the listening socket: [%s]\n", gai_strerror(eai));
+        errno = EINVAL;
+        return -1;
+    }
+    if ((fd = transport_new_socket(res->ai_family, SOCK_SEQPACKET)) == -1) {
+        err = errno;
+        freeaddrinfo(res);
+        errno = err;
+        return -1;
+    }
+    (void) setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, (socklen_t) sizeof on);
+    printf("Listening to %s:%s\n", address == NULL ? "*" : address, port);
+    if (bind(fd, res->ai_addr, (socklen_t) res->ai_addrlen) != 0 || listen(fd, 1) != 0) {
+        err = errno;
+        (void) close(fd);
+        freeaddrinfo(res);
+        errno = err;
+        return -1;
+    }
+    freeaddrinfo(res);
+    context->sock_fd = fd;
+
+    return 0;
+}
+
+static int transport_process(Context *context)
+{
+    for (;;) {
+        struct iovec           iov = { context->kernel_buf, sizeof context->kernel_buf };
+        struct msghdr          msg;
+        struct cmsghdr        *cmsg;
+        struct sctp_sndrcvinfo sinfo;
+        struct sctp_rcvinfo    rcvinfo;
+        sctp_assoc_t           assoc_id = 0;
+        ssize_t                n;
+
+        memset(&msg, 0, sizeof msg);
+        msg.msg_name       = &context->kernel_from;
+        msg.msg_namelen    = sizeof context->kernel_from;
+        msg.msg_iov        = &iov;
+        msg.msg_iovlen     = 1;
+        msg.msg_control    = context->kernel_control;
+        msg.msg_controllen = sizeof context->kernel_control;
+        n                  = recvmsg(context->sock_fd, &msg, MSG_DONTWAIT);
+        if (n < 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+                return 0;
+            }
+            return -1;
+        }
+        if (n == 0) {
+            return 0;
+        }
+        for (cmsg = CMSG_FIRSTHDR(&msg); cmsg != NULL; cmsg = CMSG_NXTHDR(&msg, cmsg)) {
+            if (cmsg->cmsg_level != SOL_SCTP) {
+                continue;
+            }
+            if (cmsg->cmsg_type == SCTP_SNDRCV && cmsg->cmsg_len >= CMSG_LEN(sizeof sinfo)) {
+                memcpy(&sinfo, CMSG_DATA(cmsg), sizeof sinfo);
+                assoc_id = sinfo.sinfo_assoc_id;
+            } else if (cmsg->cmsg_type == SCTP_RCVINFO &&
+                       cmsg->cmsg_len >= CMSG_LEN(sizeof rcvinfo)) {
+                memcpy(&rcvinfo, CMSG_DATA(cmsg), sizeof rcvinfo);
+                assoc_id = rcvinfo.rcv_assoc_id;
+            }
+        }
+        pthread_mutex_lock(&context->lock);
+        if (msg.msg_flags & MSG_NOTIFICATION) {
+            handle_notification(context, context->kernel_buf, (size_t) n);
+        } else {
+            handle_incoming_data(context, context->kernel_buf, (size_t) n, assoc_id,
+                                 (const struct sockaddr *) (const void *) &context->kernel_from);
+        }
+        pthread_mutex_unlock(&context->lock);
+    }
+}
+
+static long remaining_ms(const struct timespec *deadline)
+{
+    struct timespec now;
+    long            ms;
+
+    (void) clock_gettime(CLOCK_REALTIME, &now);
+    ms = (deadline->tv_sec - now.tv_sec) * 1000 + (deadline->tv_nsec - now.tv_nsec) / 1000000;
+    return ms < 0 ? 0 : ms;
+}
+
+static void transport_wait_kx(Context *context, const struct timespec *deadline)
+{
+    struct pollfd pfd = { .fd = context->sock_fd, .events = POLLIN, .revents = 0 };
+    int           done, closed, error, rc;
+    long          ms;
+
+    for (;;) {
+        pthread_mutex_lock(&context->lock);
+        done   = context->kx_done;
+        closed = context->client_closed;
+        error  = context->client_error;
+        pthread_mutex_unlock(&context->lock);
+        if (done || closed || error) {
+            return;
+        }
+        ms = remaining_ms(deadline);
+        if (ms == 0) {
+            return;
+        }
+        rc = poll(&pfd, 1, (int) ms);
+        if (rc < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return;
+        }
+        if (rc == 0) {
+            return;
+        }
+        if ((pfd.revents & (POLLIN | POLLHUP | POLLERR)) != 0 && transport_process(context) != 0) {
+            pthread_mutex_lock(&context->lock);
+            context->client_error = 1;
+            pthread_cond_broadcast(&context->cond);
+            pthread_mutex_unlock(&context->lock);
+            return;
+        }
+    }
+}
+
+static void transport_close(Context *context)
+{
+    if (context->sock_fd != -1) {
+        (void) close(context->sock_fd);
+        context->sock_fd = -1;
+    }
+}
+
+static void transport_init(void) {}
+
+static int transport_finish(void)
+{
+    return 0;
+}
+
+#else /* !USE_KERNEL_SCTP */
+
+static int transport_client(Context *context, const char *address, const char *port)
+{
+    struct socket *sock = sctp_client(context, address, port);
+
+    if (sock == NULL) {
+        return -1;
+    }
+    context->sock = sock;
+    return 0;
+}
+
+static int transport_listener(Context *context, const char *address, const char *port)
+{
+    struct socket *sock = sctp_listener(context, address, port);
+
+    if (sock == NULL) {
+        return -1;
+    }
+    context->sock = sock;
+    return 0;
+}
+
+static int transport_process(Context *context)
+{
+    (void) context;
+    return 0;
+}
+
+static void transport_wait_kx(Context *context, const struct timespec *deadline)
+{
+    pthread_mutex_lock(&context->lock);
+    while (!context->kx_done && !context->client_closed && !context->client_error) {
+        if (pthread_cond_timedwait(&context->cond, &context->lock, deadline) == ETIMEDOUT) {
+            break;
+        }
+    }
+    pthread_mutex_unlock(&context->lock);
+}
+
+static void transport_close(Context *context)
+{
+    struct socket *sock;
+
+    pthread_mutex_lock(&context->lock);
+    sock          = context->sock;
+    context->sock = NULL;
+    pthread_mutex_unlock(&context->lock);
+    if (sock != NULL) {
+        usrsctp_close(sock);
+    }
+}
+
+static void transport_init(void)
+{
+    usrsctp_init(0, NULL, NULL);
+}
+
+static int transport_finish(void)
+{
+    return usrsctp_finish();
+}
+#endif
 
 static void reset_session(Context *context)
 {
@@ -619,15 +980,7 @@ static void reset_session(Context *context)
 
 static void client_disconnect(Context *context)
 {
-    struct socket *sock;
-
-    pthread_mutex_lock(&context->lock);
-    sock          = context->sock;
-    context->sock = NULL;
-    pthread_mutex_unlock(&context->lock);
-    if (sock != NULL) {
-        usrsctp_close(sock);
-    }
+    transport_close(context);
     reset_session(context);
 }
 
@@ -662,12 +1015,8 @@ static int client_key_exchange(Context *context)
         deadline.tv_sec++;
         deadline.tv_nsec -= 1000000000L;
     }
+    transport_wait_kx(context, &deadline);
     pthread_mutex_lock(&context->lock);
-    while (!context->kx_done && !context->client_closed && !context->client_error) {
-        if (pthread_cond_timedwait(&context->cond, &context->lock, &deadline) == ETIMEDOUT) {
-            break;
-        }
-    }
     ok = context->kx_done && context->kx_ok && context->authenticated && !context->client_closed &&
          !context->client_error;
     pthread_mutex_unlock(&context->lock);
@@ -677,8 +1026,7 @@ static int client_key_exchange(Context *context)
 
 static int client_connect(Context *context)
 {
-    const char    *ext_gw_ip = NULL;
-    struct socket *sock;
+    const char *ext_gw_ip = NULL;
 
     context->rx_pos = 0;
 #ifndef NO_DEFAULT_ROUTES
@@ -691,13 +1039,10 @@ static int client_connect(Context *context)
     }
 #endif
     reset_session(context);
-    if ((sock = sctp_client(context, context->server_ip, context->server_port)) == NULL) {
+    if (transport_client(context, context->server_ip, context->server_port) != 0) {
         perror("Client connection failed");
         return -1;
     }
-    pthread_mutex_lock(&context->lock);
-    context->sock = sock;
-    pthread_mutex_unlock(&context->lock);
     if (client_key_exchange(context) != 0) {
         fprintf(stderr, "Authentication failed\n");
         client_disconnect(context);
@@ -740,6 +1085,11 @@ static int event_loop(Context *context)
     if (exit_signal_received != 0) {
         return -2;
     }
+#if defined(USE_KERNEL_SCTP)
+    fds[POLLFD_SOCK].fd      = context->sock_fd;
+    fds[POLLFD_SOCK].events  = POLLIN;
+    fds[POLLFD_SOCK].revents = 0;
+#endif
     fds[POLLFD_TUN].events = (context->tx_len == 0) ? POLLIN : 0;
     timeout                = (context->tx_len != 0) ? 20 : 1500;
     if ((found_fds = poll(fds, POLLFD_COUNT, timeout)) == -1) {
@@ -748,6 +1098,13 @@ static int event_loop(Context *context)
     (void) found_fds;
     if (fds[POLLFD_WAKE].revents & POLLIN) {
         drain_wake(context);
+    }
+    if ((fds[POLLFD_SOCK].revents & (POLLIN | POLLERR | POLLHUP)) != 0 &&
+        transport_process(context) != 0) {
+        pthread_mutex_lock(&context->lock);
+        context->client_error = 1;
+        pthread_cond_broadcast(&context->cond);
+        pthread_mutex_unlock(&context->lock);
     }
     pthread_mutex_lock(&context->lock);
     closed                 = context->client_closed;
@@ -775,7 +1132,7 @@ static int event_loop(Context *context)
             return -1;
         }
         pthread_mutex_lock(&context->lock);
-        if (context->sock != NULL && context->authenticated) {
+        if (sock_valid(context) && context->authenticated) {
             unsigned char tag_full[16];
             uint16_t      binlen = endian_swap16((uint16_t) len);
 
@@ -807,14 +1164,18 @@ static int event_loop(Context *context)
 
 static int doit(Context *context)
 {
+#if defined(USE_KERNEL_SCTP)
+    context->sock_fd = -1;
+#else
     context->sock = NULL;
+#endif
     context->fds[POLLFD_TUN] =
         (struct pollfd) { .fd = context->tun_fd, .events = POLLIN, .revents = 0 };
     context->fds[POLLFD_WAKE] =
         (struct pollfd) { .fd = context->wake_fd[0], .events = POLLIN, .revents = 0 };
+    context->fds[POLLFD_SOCK] = (struct pollfd) { .fd = -1, .events = POLLIN, .revents = 0 };
     if (context->is_server) {
-        if ((context->sock = sctp_listener(context, context->server_ip_or_name,
-                                           context->server_port)) == NULL) {
+        if (transport_listener(context, context->server_ip_or_name, context->server_port) != 0) {
             perror("Unable to set up an SCTP server");
             return -1;
         }
@@ -825,10 +1186,7 @@ static int doit(Context *context)
     }
     while (event_loop(context) == 0)
         ;
-    if (context->sock != NULL) {
-        usrsctp_close(context->sock);
-        context->sock = NULL;
-    }
+    transport_close(context);
     return 0;
 }
 
@@ -963,8 +1321,10 @@ int main(int argc, char *argv[])
     if (tun_set_mtu(context.if_name, DEFAULT_MTU) != 0) {
         perror("mtu");
     }
+#if !defined(USE_KERNEL_SCTP)
     active_context = &context;
-    usrsctp_init(0, NULL, NULL);
+#endif
+    transport_init();
 #ifdef __OpenBSD__
     pledge("stdio proc exec dns inet dns pf error", NULL);
 #endif
@@ -991,12 +1351,12 @@ int main(int argc, char *argv[])
     ret = doit(&context);
     firewall_rules(&context, 0, 0);
     for (i = 0; i < 500; i++) {
-        if (usrsctp_finish() == 0) {
+        if (transport_finish() == 0) {
             break;
         }
         (void) poll(NULL, 0, 10);
     }
-    if (usrsctp_finish() != 0) {
+    if (transport_finish() != 0) {
         /* The stack is still running; do not tear down state under it. */
         _exit(ret != 0 ? 1 : 0);
     }

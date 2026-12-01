@@ -23,9 +23,9 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install libusrsctp (Linux)
+      - name: Install kernel SCTP headers (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libusrsctp-dev
+        run: sudo apt-get update && sudo apt-get install -y libsctp-dev
 
       - name: Install libusrsctp (macOS)
         if: runner.os == 'macOS'
@@ -33,6 +33,17 @@ jobs:
 
       - name: make
         run: make
+
+      - name: Check the default backend (Linux)
+        if: runner.os == 'Linux'
+        run: '! ldd dsvpn | grep -q usrsctp'
+
+      - name: make (usrsctp backend, Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y libusrsctp-dev
+          make SCTP_BACKEND=usrsctp
+          ldd dsvpn | grep -q usrsctp
 
   integration:
     name: Integration (Linux network namespaces)
@@ -46,10 +57,22 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libusrsctp-dev iproute2 iputils-ping iptables tcpdump
+          sudo apt-get install -y libsctp-dev iproute2 iputils-ping iptables tcpdump
+
+      - name: Load kernel SCTP module
+        run: sudo modprobe sctp
 
       - name: make
         run: make
 
-      - name: Run network namespace integration test
+      - name: Run network namespace integration test (kernel SCTP)
+        run: sudo bash tests/linux-netns.sh
+
+      - name: Build with libusrsctp
+        run: |
+          sudo apt-get install -y libusrsctp-dev
+          make SCTP_BACKEND=usrsctp
+          ldd dsvpn | grep -q usrsctp
+
+      - name: Run network namespace integration test (libusrsctp)
         run: sudo bash tests/linux-netns.sh

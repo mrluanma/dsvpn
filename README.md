@@ -11,17 +11,26 @@ DSVPN is a Dead Simple VPN, designed to address the most common use case for usi
 
 Features:
 
-* Runs on SCTP, using [libusrsctp](https://github.com/sctplab/usrsctp). SCTP is message-oriented, supports multiple streams, and avoids TCP-over-TCP meltdown. The network must allow SCTP (IP protocol 132).
+* Runs on SCTP, with the stack chosen at compile time: the Linux kernel SCTP stack (`SCTP_BACKEND=kernel`) or [libusrsctp](https://github.com/sctplab/usrsctp) (`SCTP_BACKEND=usrsctp`). SCTP is message-oriented, supports multiple streams, and avoids TCP-over-TCP meltdown. The network must allow SCTP (IP protocol 132).
 * Uses only modern cryptography, with formally verified implementations.
 * Small and constant memory footprint in the VPN itself.
-* Small and readable code base. The only external dependency is libusrsctp.
+* Small and readable code base. The only external dependency is libusrsctp, and only when building the `usrsctp` backend.
 * Works out of the box. No lousy documentation to read. No configuration file. No post-configuration. Run a single-line command on the server, a similar one on the client and you're done. No firewall and routing rules to manually mess with.
 * Works on Linux, macOS and OpenBSD, as well as DragonFly BSD, FreeBSD and NetBSD in client and point-to-point modes. Adding support for other operating systems is trivial.
 * Doesn't leak between reconnects if the network doesn't change. Blocks IPv6 on the client to prevent IPv6 leaks.
 
 ## Installation
 
-Install libusrsctp first. On macOS:
+The SCTP stack is chosen at compile time with `SCTP_BACKEND=kernel` (the Linux kernel stack) or `SCTP_BACKEND=usrsctp` ([libusrsctp](https://github.com/sctplab/usrsctp)). The default is `kernel` on Linux and `usrsctp` everywhere else, since the kernel backend only exists on Linux.
+
+For the `kernel` backend, install the kernel SCTP headers and load the module if it isn't already available:
+
+```sh
+sudo apt install libsctp-dev
+sudo modprobe sctp
+```
+
+For the `usrsctp` backend, install libusrsctp first. On macOS:
 
 ```sh
 brew install libusrsctp
@@ -38,6 +47,14 @@ Then build DSVPN:
 ```sh
 make
 ```
+
+To pick the backend explicitly, for example libusrsctp on Linux:
+
+```sh
+make SCTP_BACKEND=usrsctp
+```
+
+With zig, the equivalent option is `-Dsctp-backend=kernel` or `-Dsctp-backend=usrsctp`.
 
 If libusrsctp is installed in a non-standard location, pass its flags explicitly:
 
@@ -142,10 +159,17 @@ If all the remaining parameters of a command would be `auto`, they don't have to
 
 ## Testing
 
-An end-to-end test runs the server and client in separate Linux network namespaces connected by a veth pair, checks traffic in both directions through the tunnel, and verifies a reconnect. It requires root, `iproute2`, `iputils-ping` and `iptables`, and runs automatically in CI on Linux:
+An end-to-end test runs the server and client in separate Linux network namespaces connected by a veth pair, checks traffic in both directions through the tunnel, and verifies a reconnect. It requires root, `iproute2`, `iputils-ping` and `iptables`, and runs automatically in CI on Linux with both backends:
 
 ```sh
 make
+sudo bash tests/linux-netns.sh
+```
+
+To test the `usrsctp` backend instead:
+
+```sh
+make SCTP_BACKEND=usrsctp
 sudo bash tests/linux-netns.sh
 ```
 
