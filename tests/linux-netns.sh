@@ -22,6 +22,8 @@ key="$test_dir/vpn.key"
 server_log="$test_dir/server.log"
 client_log="$test_dir/client.log"
 reconnect_log="$test_dir/reconnect.log"
+server_capture="$test_dir/server-capture.log"
+client_capture="$test_dir/client-capture.log"
 dd if=/dev/urandom of="$key" bs=32 count=1 status=none
 
 suffix=$$
@@ -32,6 +34,8 @@ veth_client="dsvpn-vc-$suffix"
 
 server_pid=""
 client_pid=""
+server_capture_pid=""
+client_capture_pid=""
 
 netns() {
     local namespace=$1
@@ -41,7 +45,7 @@ netns() {
 
 cleanup() {
     local pid
-    for pid in "$client_pid" "$server_pid"; do
+    for pid in "$client_capture_pid" "$server_capture_pid" "$client_pid" "$server_pid"; do
         if [[ -n "$pid" ]]; then
             kill "$pid" 2>/dev/null || true
         fi
@@ -67,7 +71,7 @@ fail() {
             ps -o pid,stat,wchan:32,cmd -p "$pid" 2>/dev/null || true
         fi
     done
-    for log in "$server_log" "$client_log" "$reconnect_log"; do
+    for log in "$server_log" "$client_log" "$reconnect_log" "$server_capture" "$client_capture"; do
         if [[ -f "$log" ]]; then
             echo "--- $log ---" >&2
             cat "$log" >&2
@@ -122,6 +126,18 @@ netns "$server_ns" ip link set "$veth_server" up
 netns "$client_ns" ip link set "$veth_client" up
 netns "$server_ns" ip route add default via 10.99.0.2
 netns "$client_ns" ip route add default via 10.99.0.1
+
+echo "Checking outer connectivity"
+if ! netns "$client_ns" ping -n -c 2 -W 2 10.99.0.1; then
+    fail "veth connectivity between namespaces failed"
+fi
+
+netns "$server_ns" tcpdump -ni any -l -vv -s 0 'ip proto 132' \
+    >"$server_capture" 2>&1 &
+server_capture_pid=$!
+netns "$client_ns" tcpdump -ni any -l -vv -s 0 'ip proto 132' \
+    >"$client_capture" 2>&1 &
+client_capture_pid=$!
 
 netns "$server_ns" stdbuf -oL -eL "$binary" server "$key" auto 443 auto auto auto auto \
     >"$server_log" 2>&1 &

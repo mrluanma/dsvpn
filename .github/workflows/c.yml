@@ -46,7 +46,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libusrsctp-dev iproute2 iputils-ping iptables
+          sudo apt-get install -y libusrsctp-dev iproute2 iputils-ping iptables tcpdump
 
       - name: make
         run: make
