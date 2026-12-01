@@ -43,6 +43,7 @@ typedef struct Context_ {
     int             client_error;
     sctp_assoc_t    client_assoc_id;
     uint32_t        uc_kx_st[12];
+    uint32_t        uc_kx_st_current[12];
     uint32_t        uc_st[2][12];
 } Context;
 
@@ -254,7 +255,7 @@ static int client_key_exchange_finish(Context *context, const unsigned char *pkt
     uint8_t  k[32];
     uint8_t  iv[16] = { 0 };
 
-    memcpy(st, context->uc_kx_st, sizeof st);
+    memcpy(st, context->uc_kx_st_current, sizeof st);
     uc_hash(st, h, pkt2, 32);
     if (memcmp(h, pkt2 + 32, 32) != 0) {
         return -1;
@@ -609,6 +610,7 @@ static void reset_session(Context *context)
     context->client_assoc_id = 0;
     context->client_ip[0]    = 0;
     context->rx_pos          = 0;
+    memcpy(context->uc_kx_st_current, context->uc_kx_st, sizeof context->uc_kx_st_current);
     memset(context->uc_st, 0, sizeof context->uc_st);
     pthread_mutex_unlock(&context->lock);
     context->tx_off = 0;
@@ -642,6 +644,14 @@ static int client_key_exchange(Context *context)
     now = endian_swap64(time(NULL));
     memcpy(pkt1 + 32, &now, 8);
     uc_hash(st, pkt1 + 32 + 8, pkt1, 32 + 8);
+    /*
+     * uc_hash() advances the state. The server hashes pkt1 before creating
+     * pkt2, so the client must keep that advanced state to verify pkt2 and
+     * derive the same session keys.
+     */
+    pthread_mutex_lock(&context->lock);
+    memcpy(context->uc_kx_st_current, st, sizeof st);
+    pthread_mutex_unlock(&context->lock);
     if (sctp_send_all(context, pkt1, sizeof pkt1, 0, KX_TIMEOUT) != (ssize_t) sizeof pkt1) {
         return -1;
     }
