@@ -61,7 +61,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y iproute2 iputils-ping iptables tcpdump
+          sudo apt-get install -y iproute2 iputils-ping iptables tcpdump ethtool procps
 
       - name: Install kernel SCTP dependencies
         if: matrix.backend == 'kernel'
@@ -107,7 +107,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libsctp-dev libusrsctp-dev iproute2 iputils-ping iptables tcpdump
+          sudo apt-get install -y libsctp-dev libusrsctp-dev iproute2 iputils-ping iptables tcpdump ethtool procps
           sudo modprobe sctp
 
       - name: Build both backends
