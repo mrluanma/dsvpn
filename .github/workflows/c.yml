@@ -33,3 +33,23 @@ jobs:
 
       - name: make
         run: make
+
+  integration:
+    name: Integration (Linux network namespaces)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libusrsctp-dev iproute2 iputils-ping iptables
+
+      - name: make
+        run: make
+
+      - name: Run network namespace integration test
+        run: sudo bash tests/linux-netns.sh

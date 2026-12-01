@@ -140,6 +140,15 @@ dsvpn   "client"
 
 If all the remaining parameters of a command would be `auto`, they don't have to be specified.
 
+## Testing
+
+An end-to-end test runs the server and client in separate Linux network namespaces connected by a veth pair, checks traffic in both directions through the tunnel, and verifies a reconnect. It requires root, `iproute2`, `iputils-ping` and `iptables`, and runs automatically in CI on Linux:
+
+```sh
+make
+sudo bash tests/linux-netns.sh
+```
+
 ## Related projects
 
 * [Twice](https://github.com/jedisct1/twice) is a high-performance UDP-based alternative to DSVPN
