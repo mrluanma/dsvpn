@@ -2,10 +2,18 @@ CFLAGS_FILE?=.cflags
 COMPILE_TEST_FILE?=.test.c
 PREFIX?=/usr/local
 
-USRSCTP_CFLAGS?=$(shell pkg-config --cflags libusrsctp 2>/dev/null)
-USRSCTP_LIBS?=$(shell pkg-config --libs libusrsctp 2>/dev/null)
+USRSCTP_PC?=$(shell pkg-config --exists usrsctp 2>/dev/null && echo usrsctp || echo libusrsctp)
+USRSCTP_CFLAGS?=$(shell pkg-config --cflags $(USRSCTP_PC) 2>/dev/null)
+USRSCTP_LIBS?=$(shell pkg-config --libs $(USRSCTP_PC) 2>/dev/null)
 ifeq ($(strip $(USRSCTP_LIBS)),)
 USRSCTP_LIBS=-lusrsctp
+endif
+ifeq ($(shell uname -s),Darwin)
+USRSCTP_PREFIX?=$(shell brew --prefix libusrsctp 2>/dev/null)
+ifneq ($(strip $(USRSCTP_PREFIX)),)
+USRSCTP_CFLAGS+=-I$(USRSCTP_PREFIX)/include
+USRSCTP_LIBS+=-L$(USRSCTP_PREFIX)/lib
+endif
 endif
 
 all: dsvpn

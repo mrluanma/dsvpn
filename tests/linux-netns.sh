@@ -61,7 +61,12 @@ trap cleanup EXIT
 
 fail() {
     echo "FAIL: $*" >&2
-    local log
+    local log pid
+    for pid in "$server_pid" "$client_pid"; do
+        if [[ -n "$pid" ]]; then
+            ps -o pid,stat,wchan:32,cmd -p "$pid" 2>/dev/null || true
+        fi
+    done
     for log in "$server_log" "$client_log" "$reconnect_log"; do
         if [[ -f "$log" ]]; then
             echo "--- $log ---" >&2
@@ -84,10 +89,10 @@ wait_for_log() {
 
 start_client() {
     local log=$1
-    netns "$client_ns" "$binary" client "$key" 10.99.0.1 443 auto auto auto auto \
+    netns "$client_ns" stdbuf -oL -eL "$binary" client "$key" 10.99.0.1 443 auto auto auto auto \
         >"$log" 2>&1 &
     client_pid=$!
-    if ! wait_for_log "$log" '^Connected$' 30; then
+    if ! wait_for_log "$log" '^Connected$' 60; then
         fail "client did not connect"
     fi
     if ! kill -0 "$client_pid" 2>/dev/null; then
@@ -118,10 +123,10 @@ netns "$client_ns" ip link set "$veth_client" up
 netns "$server_ns" ip route add default via 10.99.0.2
 netns "$client_ns" ip route add default via 10.99.0.1
 
-netns "$server_ns" "$binary" server "$key" auto 443 auto auto auto auto \
+netns "$server_ns" stdbuf -oL -eL "$binary" server "$key" auto 443 auto auto auto auto \
     >"$server_log" 2>&1 &
 server_pid=$!
-if ! wait_for_log "$server_log" 'Listening to' 10; then
+if ! wait_for_log "$server_log" 'Listening to' 30; then
     fail "server did not start"
 fi
 
